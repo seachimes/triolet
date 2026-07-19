@@ -92,7 +92,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     const benchmark_exe = b.addExecutable(.{ .name = "benchmark", .root_module = benchmark_mod });
-    const benchmark = b.step("benchmark", "Benchmark worst-case Pitch DSP load");
+    const benchmark = b.step("benchmark", "Benchmark worst-case realtime DSP throughput");
     benchmark.dependOn(&b.addRunArtifact(benchmark_exe).step);
 
     const test_step = b.step("test", "Run unit tests");

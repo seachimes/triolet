@@ -34,7 +34,7 @@ Requires Zig 0.16.0.
 zig build              # native shared library (debug)
 zig build test         # unit tests
 zig build integration  # dlopen harness driving the full VST 3 ABI
-zig build benchmark    # ReleaseFast worst-case Pitch throughput
+zig build benchmark    # ReleaseFast worst-case realtime DSP throughput
 zig build package      # ReleaseFast .vst3 bundles for all targets
 ```
 
