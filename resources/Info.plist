@@ -6,7 +6,7 @@
     <key>CFBundleIdentifier</key><string>dev.seachimes.triolet</string>
     <key>CFBundleName</key><string>triolet</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
-    <key>CFBundleVersion</key><string>0.1.0</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>0.1.1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
 </dict>
 </plist>

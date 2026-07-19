@@ -7,6 +7,8 @@ pub const Transport = struct {
     tempo_valid: bool,
     tempo: f64,
     project_time_samples: i64,
+    project_time_music_valid: bool = false,
+    project_time_music: f64 = 0,
 };
 
 /// Map cycle position to delay: grain n (0..2) reads n*grain_len into the
@@ -18,12 +20,24 @@ pub fn delayForPosition(pos: f64, beat_len: f64) f64 {
     return @round(idx * grain);
 }
 
+const DelayTiming = struct {
+    start_samples: f64,
+    cycle_len: f64,
+    cap: usize,
+
+    fn delayAt(self: DelayTiming, sample_offset: usize) usize {
+        const offset: f64 = @floatFromInt(sample_offset);
+        return @min(@as(usize, @intFromFloat(delayForPosition(self.start_samples + offset, self.cycle_len))), self.cap - 1);
+    }
+};
+
 pub const TripletEngine = struct {
     sample_rate: f64,
     cap: usize,
     ring_l: []f32,
     ring_r: []f32,
     write_pos: usize,
+    valid_samples: usize,
     cur_delay: usize,
     prev_delay: usize,
     fade_pos: usize,
@@ -48,6 +62,7 @@ pub const TripletEngine = struct {
             .ring_l = ring_l,
             .ring_r = ring_r,
             .write_pos = 0,
+            .valid_samples = 0,
             .cur_delay = 0,
             .prev_delay = 0,
             .fade_pos = 0,
@@ -68,6 +83,7 @@ pub const TripletEngine = struct {
         @memset(self.ring_l, 0);
         @memset(self.ring_r, 0);
         self.write_pos = 0;
+        self.valid_samples = 0;
         self.cur_delay = 0;
         self.prev_delay = 0;
         self.fade_pos = self.fade_total; // marks fade finished
@@ -78,6 +94,16 @@ pub const TripletEngine = struct {
         // delay < cap, so a conditional subtract avoids the per-sample modulo
         const idx = write_pos + cap - delay;
         return ring[if (idx >= cap) idx - cap else idx];
+    }
+
+    fn delayTiming(self: *const TripletEngine, transport: Transport, cycle_beats: f64) DelayTiming {
+        const samples_per_beat = self.sample_rate * 60.0 / transport.tempo;
+        const cycle_len = samples_per_beat * cycle_beats;
+        const start_samples = if (transport.project_time_music_valid and std.math.isFinite(transport.project_time_music))
+            transport.project_time_music * samples_per_beat
+        else
+            @as(f64, @floatFromInt(transport.project_time_samples));
+        return .{ .start_samples = start_samples, .cycle_len = cycle_len, .cap = self.cap };
     }
 
     /// Realtime-safe; in/out may alias.
@@ -94,10 +120,11 @@ pub const TripletEngine = struct {
         fade_seconds: f64,
     ) void {
         const n = in_l.len;
-        const active = enabled and transport.playing and transport.tempo_valid and transport.tempo > 0 and cycle_beats > 0;
+        const active = enabled and transport.playing and transport.tempo_valid and
+            std.math.isFinite(transport.tempo) and transport.tempo > 0 and cycle_beats > 0;
         const target: f32 = if (active) std.math.clamp(depth, 0.0, 1.0) else 0.0;
         const mix_step: f32 = @floatCast(1.0 / (self.sample_rate * 0.005)); // 5 ms on/off ramp
-        const cycle_len: f64 = if (active) self.sample_rate * 60.0 / transport.tempo * cycle_beats else 0;
+        const timing = if (active) self.delayTiming(transport, cycle_beats) else null;
         self.fade_len = @max(1, @as(usize, @intFromFloat(@round(std.math.clamp(fade_seconds, 0.0, 0.5) * self.sample_rate))));
 
         for (0..n) |i| {
@@ -108,9 +135,10 @@ pub const TripletEngine = struct {
             self.ring_r[self.write_pos] = dry_r;
 
             if (active) {
-                const p: f64 = @as(f64, @floatFromInt(transport.project_time_samples)) + @as(f64, @floatFromInt(i));
-                const d_f = delayForPosition(p, cycle_len);
-                const d: usize = @min(@as(usize, @intFromFloat(d_f)), self.cap - 1);
+                const wanted_delay = timing.?.delayAt(i);
+                // Delay zero is the just-written sample. Larger delays require
+                // that many previously received samples; use dry until ready.
+                const d = if (wanted_delay <= self.valid_samples) wanted_delay else 0;
                 if (d != self.cur_delay) {
                     self.prev_delay = self.cur_delay;
                     self.cur_delay = d;
@@ -145,6 +173,7 @@ pub const TripletEngine = struct {
             out_r[i] = dry_r + self.mix * (wet_r - dry_r);
             self.write_pos += 1;
             if (self.write_pos == self.cap) self.write_pos = 0;
+            self.valid_samples = @min(self.valid_samples + 1, self.cap - 1);
         }
     }
 };
@@ -177,6 +206,50 @@ test "ring covers maximum supported triplet delay without excess history" {
     const maximum_delay = delayForPosition(longest_cycle - 1.0, longest_cycle);
     try std.testing.expect(maximum_delay < @as(f64, @floatFromInt(e.cap)));
     try std.testing.expectEqual(@as(usize, 384_001), e.cap);
+}
+
+test "musical project position keeps the grain phase across tempo changes" {
+    var e = try TripletEngine.init(std.testing.allocator, 48_000);
+    defer e.deinit(std.testing.allocator);
+
+    var transport: Transport = .{
+        .playing = true,
+        .tempo_valid = true,
+        .tempo = 120,
+        .project_time_samples = 0,
+        .project_time_music_valid = true,
+        .project_time_music = 0.5,
+    };
+    try std.testing.expectEqual(@as(usize, 8_000), e.delayTiming(transport, 1.0).delayAt(0));
+
+    transport.tempo = 60;
+    try std.testing.expectEqual(@as(usize, 16_000), e.delayTiming(transport, 1.0).delayAt(0));
+
+    transport.project_time_music_valid = false;
+    try std.testing.expectEqual(@as(usize, 0), e.delayTiming(transport, 1.0).delayAt(0));
+}
+
+test "mid-cycle startup stays dry until the requested history exists" {
+    var e = try TripletEngine.init(std.testing.allocator, 48_000);
+    defer e.deinit(std.testing.allocator);
+
+    var input: [64]f32 = undefined;
+    var output_l: [64]f32 = undefined;
+    var output_r: [64]f32 = undefined;
+    for (&input, 0..) |*sample, i| sample.* = @floatFromInt(i + 1);
+    const transport: Transport = .{
+        .playing = true,
+        .tempo_valid = true,
+        .tempo = 120,
+        .project_time_samples = 12_000,
+        .project_time_music_valid = true,
+        .project_time_music = 0.5,
+    };
+
+    e.process(&input, &input, &output_l, &output_r, transport, true, 1.0, 1.0, 0.005);
+    try std.testing.expectEqualSlices(f32, &input, &output_l);
+    try std.testing.expectEqualSlices(f32, &input, &output_r);
+    try std.testing.expectEqual(@as(usize, input.len), e.valid_samples);
 }
 
 test "disabled is bit-exact passthrough" {

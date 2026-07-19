@@ -395,6 +395,10 @@ pub const Component = struct {
         if (start == end) return;
         var segment_transport = transport;
         segment_transport.project_time_samples +|= @intCast(start);
+        if (segment_transport.project_time_music_valid and segment_transport.tempo_valid) {
+            segment_transport.project_time_music +=
+                @as(f64, @floatFromInt(start)) * segment_transport.tempo / (60.0 * self.sample_rate);
+        }
         const snap = self.state.snapshot();
         if (self.engine) |*e| {
             e.process(
@@ -473,6 +477,8 @@ pub const Component = struct {
                 .tempo_valid = ctx.state & iface.ProcessContextStates.kTempoValid != 0,
                 .tempo = ctx.tempo,
                 .project_time_samples = ctx.projectTimeSamples,
+                .project_time_music_valid = ctx.state & iface.ProcessContextStates.kProjectTimeMusicValid != 0,
+                .project_time_music = ctx.projectTimeMusic,
             };
         }
 
@@ -753,7 +759,7 @@ const Factory = struct {
         copyAscii(&info.name, "triolet");
         copyAscii(&info.subCategories, "Fx");
         copyAscii(&info.vendor, "seachimes");
-        copyAscii(&info.version, "0.1.0");
+        copyAscii(&info.version, "0.1.1");
         copyAscii(&info.sdkVersion, "VST 3.8");
         return t.kResultOk;
     }
@@ -1016,6 +1022,9 @@ test "parameter changes take effect at their sample offset" {
     var setup: iface.ProcessSetup = .{ .processMode = 0, .symbolicSampleSize = 0, .maxSamplesPerBlock = 64, .sampleRate = 48_000 };
     try std.testing.expectEqual(t.kResultOk, proc.vtable.setupProcessing(proc, &setup));
     try std.testing.expect(c.state.setNormalized(params.id_depth, 0));
+    // This test targets automation timing rather than startup behavior, so
+    // mark the zeroed ring as fully primed to make the wet transition visible.
+    if (c.engine) |*engine| engine.valid_samples = engine.cap - 1;
 
     const points = [_]TestParamPoint{.{ .offset = 32, .value = 1 }};
     var queue = TestParamQueue{
@@ -1036,8 +1045,11 @@ test "parameter changes take effect at their sample offset" {
     var in_bus: iface.AudioBusBuffers = .{ .numChannels = 2, .silenceFlags = 0, .buffers = .{ .channelBuffers32 = &in_ptrs } };
     var out_bus: iface.AudioBusBuffers = .{ .numChannels = 2, .silenceFlags = 0, .buffers = .{ .channelBuffers32 = &out_ptrs } };
     var ctx: iface.ProcessContext = std.mem.zeroes(iface.ProcessContext);
-    ctx.state = iface.ProcessContextStates.kPlaying | iface.ProcessContextStates.kTempoValid;
-    ctx.projectTimeSamples = 9_000;
+    ctx.state = iface.ProcessContextStates.kPlaying |
+        iface.ProcessContextStates.kTempoValid |
+        iface.ProcessContextStates.kProjectTimeMusicValid;
+    ctx.projectTimeSamples = 0; // deliberately disagrees: musical position wins
+    ctx.projectTimeMusic = 0.5;
     ctx.tempo = 120;
     var data: iface.ProcessData = .{
         .processMode = iface.ProcessModes.kRealtime,
