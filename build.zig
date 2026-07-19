@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Mods = struct {
+    pitch_config: *std.Build.Module,
     params: *std.Build.Module,
     dsp: *std.Build.Module,
     abi: *std.Build.Module,
@@ -8,15 +9,26 @@ const Mods = struct {
 };
 
 fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Mods {
+    const pitch_config_mod = b.createModule(.{
+        .root_source_file = b.path("src/pitch_config.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const params_mod = b.createModule(.{
         .root_source_file = b.path("src/params/state.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "pitch_config", .module = pitch_config_mod },
+        },
     });
     const dsp_mod = b.createModule(.{
         .root_source_file = b.path("src/dsp/triplet.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "pitch_config", .module = pitch_config_mod },
+        },
     });
     const abi_mod = b.createModule(.{
         .root_source_file = b.path("src/vst3abi/root.zig"),
@@ -33,7 +45,13 @@ fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "vst3abi", .module = abi_mod },
         },
     });
-    return .{ .params = params_mod, .dsp = dsp_mod, .abi = abi_mod, .plugin = plugin_mod };
+    return .{
+        .pitch_config = pitch_config_mod,
+        .params = params_mod,
+        .dsp = dsp_mod,
+        .abi = abi_mod,
+        .plugin = plugin_mod,
+    };
 }
 
 pub fn build(b: *std.Build) void {
@@ -64,8 +82,21 @@ pub fn build(b: *std.Build) void {
     const integration = b.step("integration", "Run dlopen integration harness");
     integration.dependOn(&run_harness.step);
 
+    const benchmark_mods = makeModules(b, target, .ReleaseFast);
+    const benchmark_mod = b.createModule(.{
+        .root_source_file = b.path("test/benchmark.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{
+            .{ .name = "dsp", .module = benchmark_mods.dsp },
+        },
+    });
+    const benchmark_exe = b.addExecutable(.{ .name = "benchmark", .root_module = benchmark_mod });
+    const benchmark = b.step("benchmark", "Benchmark worst-case Pitch DSP load");
+    benchmark.dependOn(&b.addRunArtifact(benchmark_exe).step);
+
     const test_step = b.step("test", "Run unit tests");
-    for ([_]*std.Build.Module{ mods.params, mods.dsp, mods.abi, mods.plugin }) |m| {
+    for ([_]*std.Build.Module{ mods.pitch_config, mods.params, mods.dsp, mods.abi, mods.plugin }) |m| {
         const t = b.addTest(.{ .root_module = m });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }

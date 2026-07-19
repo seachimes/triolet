@@ -1,11 +1,13 @@
 const std = @import("std");
+const pitch_config = @import("pitch_config");
 
-pub const param_count: i32 = 5;
+pub const param_count: i32 = 6;
 pub const id_bypass: u32 = 0;
 pub const id_depth: u32 = 1;
 pub const id_rate: u32 = 2;
 pub const id_smooth: u32 = 3;
 pub const id_style: u32 = 4;
+pub const id_pitch: u32 = 5;
 
 /// Rate steps: 0=1/2T (4-beat cycle), 1=1/4T (2), 2=1/8T (1), 3=1/16T (0.5).
 pub const rate_step_count: i32 = 3;
@@ -14,6 +16,21 @@ pub const rate_default_normalized: f64 = 2.0 / 3.0; // 1/8T
 /// Smooth: grain-boundary crossfade length, linear 1..50 ms.
 pub const smooth_max_seconds: f64 = 0.05;
 pub const smooth_min_seconds: f64 = 0.001;
+pub const pitch_min_semitones = pitch_config.min_semitones;
+pub const pitch_max_semitones = pitch_config.max_semitones;
+
+pub fn pitchSemitonesFromNormalized(v: f64) f64 {
+    return pitch_min_semitones + std.math.clamp(v, 0.0, 1.0) *
+        (pitch_max_semitones - pitch_min_semitones);
+}
+
+pub fn pitchNormalizedFromSemitones(v: f64) f64 {
+    return std.math.clamp(
+        (v - pitch_min_semitones) / (pitch_max_semitones - pitch_min_semitones),
+        0.0,
+        1.0,
+    );
+}
 
 pub fn rateIndexFromNormalized(v: f64) u2 {
     const idx: i32 = @intFromFloat(@round(std.math.clamp(v, 0.0, 1.0) * 3.0));
@@ -39,6 +56,7 @@ pub const Snapshot = struct {
     cycle_beats: f64,
     fade_seconds: f64,
     slow: bool,
+    pitch_semitones: f64,
 };
 
 /// Lock-free sharing between host and audio threads: f64 bits in u64 atomics.
@@ -48,6 +66,7 @@ pub const ParamState = struct {
     rate: std.atomic.Value(u64),
     smooth: std.atomic.Value(u64),
     style: std.atomic.Value(u64),
+    pitch: std.atomic.Value(u64),
 
     pub fn init() ParamState {
         return .{
@@ -56,6 +75,7 @@ pub const ParamState = struct {
             .rate = std.atomic.Value(u64).init(@bitCast(rate_default_normalized)),
             .smooth = std.atomic.Value(u64).init(@bitCast(@as(f64, 0.1))), // default 5ms
             .style = std.atomic.Value(u64).init(@bitCast(@as(f64, 0.0))), // Repeat
+            .pitch = std.atomic.Value(u64).init(@bitCast(@as(f64, 0.5))), // 0 st
         };
     }
 
@@ -66,6 +86,7 @@ pub const ParamState = struct {
             id_rate => &self.rate,
             id_smooth => &self.smooth,
             id_style => &self.style,
+            id_pitch => &self.pitch,
             else => null,
         };
     }
@@ -89,6 +110,7 @@ pub const ParamState = struct {
             .cycle_beats = cycleBeatsFromNormalized(self.getNormalized(id_rate)),
             .fade_seconds = fadeSecondsFromNormalized(self.getNormalized(id_smooth)),
             .slow = self.getNormalized(id_style) >= 0.5,
+            .pitch_semitones = pitchSemitonesFromNormalized(self.getNormalized(id_pitch)),
         };
     }
 };
@@ -104,12 +126,22 @@ test "defaults" {
     try std.testing.expectEqual(rate_default_normalized, s.getNormalized(id_rate));
     try std.testing.expectEqual(@as(f64, 0.1), s.getNormalized(id_smooth));
     try std.testing.expectEqual(@as(f64, 0.0), s.getNormalized(id_style));
+    try std.testing.expectEqual(@as(f64, 0.5), s.getNormalized(id_pitch));
     const snap = s.snapshot();
     try std.testing.expect(snap.enabled);
     try std.testing.expectEqual(@as(f32, 1.0), snap.depth);
     try std.testing.expectEqual(@as(f64, 1.0), snap.cycle_beats); // 1/8T
     try std.testing.expectApproxEqAbs(@as(f64, 0.005), snap.fade_seconds, 1e-9); // 5ms
     try std.testing.expect(!snap.slow);
+    try std.testing.expectEqual(@as(f64, 0), snap.pitch_semitones);
+}
+
+test "pitch mapping" {
+    try std.testing.expectEqual(pitch_min_semitones, pitchSemitonesFromNormalized(0));
+    try std.testing.expectEqual(@as(f64, 0), pitchSemitonesFromNormalized(0.5));
+    try std.testing.expectEqual(pitch_max_semitones, pitchSemitonesFromNormalized(1));
+    try std.testing.expectEqual(@as(f64, 0.5), pitchNormalizedFromSemitones(0));
+    try std.testing.expectEqual(@as(f64, 1), pitchNormalizedFromSemitones(99));
 }
 
 test "style mapping" {

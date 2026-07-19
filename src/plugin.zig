@@ -7,6 +7,44 @@ const t = vst3.types;
 
 pub const class_id = t.uid(0x54524950, 0x4C455401, 0x6A7B8C9D, 0x00000001);
 
+const persisted_param_ids = [_]u32{
+    params.id_bypass,
+    params.id_depth,
+    params.id_rate,
+    params.id_smooth,
+    params.id_style,
+    params.id_pitch,
+};
+const persisted_defaults = [_]f64{ 0.0, 1.0, params.rate_default_normalized, 0.1, 0.0, 0.5 };
+const state_size = persisted_param_ids.len * @sizeOf(f64);
+
+fn decodeState(state: *params.ParamState, bytes: []const u8) void {
+    if (bytes.len < 2 * @sizeOf(f64)) return; // empty/invalid stream: keep current state
+    for (persisted_param_ids, persisted_defaults, 0..) |id, default, index| {
+        const start = index * @sizeOf(f64);
+        const end = start + @sizeOf(f64);
+        const value = if (bytes.len >= end)
+            @as(f64, @bitCast(std.mem.readInt(u64, bytes[start..][0..@sizeOf(f64)], .little)))
+        else
+            default;
+        _ = state.setNormalized(id, value);
+    }
+}
+
+fn encodeState(state: *const params.ParamState) [state_size]u8 {
+    var bytes: [state_size]u8 = undefined;
+    for (persisted_param_ids, 0..) |id, index| {
+        const start = index * @sizeOf(f64);
+        std.mem.writeInt(
+            u64,
+            bytes[start..][0..@sizeOf(f64)],
+            @bitCast(state.getNormalized(id)),
+            .little,
+        );
+    }
+    return bytes;
+}
+
 fn writeStr128(dst: *t.String128, ascii: []const u8) void {
     @memset(dst, 0);
     for (ascii, 0..) |ch, i| {
@@ -204,42 +242,21 @@ pub const Component = struct {
     fn compSetState(self_i: *iface.IComponent, stream_o: ?*iface.IBStream) callconv(.c) t.tresult {
         const self = fromComp(self_i);
         const stream = stream_o orelse return t.kResultFalse;
-        var buf: [40]u8 = undefined;
+        var buf: [state_size]u8 = undefined;
         var nread: i32 = 0;
-        const res = stream.vtable.read(stream, &buf, 40, &nread);
+        const res = stream.vtable.read(stream, &buf, state_size, &nread);
         if (res != t.kResultOk and res != t.kResultFalse) return t.kResultOk;
-        if (nread < 16) return t.kResultOk; // empty stream: keep defaults
-        const bypass: f64 = @bitCast(std.mem.readInt(u64, buf[0..8], .little));
-        const depth: f64 = @bitCast(std.mem.readInt(u64, buf[8..16], .little));
-        _ = self.state.setNormalized(params.id_bypass, bypass);
-        _ = self.state.setNormalized(params.id_depth, depth);
-        // older 16/24-byte states end here
-        if (nread >= 24) {
-            const rate: f64 = @bitCast(std.mem.readInt(u64, buf[16..24], .little));
-            _ = self.state.setNormalized(params.id_rate, rate);
-        }
-        if (nread >= 32) {
-            const smooth: f64 = @bitCast(std.mem.readInt(u64, buf[24..32], .little));
-            _ = self.state.setNormalized(params.id_smooth, smooth);
-        }
-        if (nread >= 40) {
-            const style: f64 = @bitCast(std.mem.readInt(u64, buf[32..40], .little));
-            _ = self.state.setNormalized(params.id_style, style);
-        }
+        if (nread < 0) return t.kResultOk;
+        decodeState(&self.state, buf[0..@min(@as(usize, @intCast(nread)), state_size)]);
         return t.kResultOk;
     }
 
     fn compGetState(self_i: *iface.IComponent, stream_o: ?*iface.IBStream) callconv(.c) t.tresult {
         const self = fromComp(self_i);
         const stream = stream_o orelse return t.kResultFalse;
-        var buf: [40]u8 = undefined;
-        std.mem.writeInt(u64, buf[0..8], @bitCast(self.state.getNormalized(params.id_bypass)), .little);
-        std.mem.writeInt(u64, buf[8..16], @bitCast(self.state.getNormalized(params.id_depth)), .little);
-        std.mem.writeInt(u64, buf[16..24], @bitCast(self.state.getNormalized(params.id_rate)), .little);
-        std.mem.writeInt(u64, buf[24..32], @bitCast(self.state.getNormalized(params.id_smooth)), .little);
-        std.mem.writeInt(u64, buf[32..40], @bitCast(self.state.getNormalized(params.id_style)), .little);
+        var buf = encodeState(&self.state);
         var nwritten: i32 = 0;
-        if (stream.vtable.write(stream, &buf, 40, &nwritten) != t.kResultOk or nwritten != 40) {
+        if (stream.vtable.write(stream, &buf, state_size, &nwritten) != t.kResultOk or nwritten != state_size) {
             return t.kResultFalse;
         }
         return t.kResultOk;
@@ -415,6 +432,7 @@ pub const Component = struct {
                 snap.enabled,
                 snap.depth,
                 snap.slow,
+                snap.pitch_semitones,
                 snap.cycle_beats,
                 snap.fade_seconds,
             );
@@ -598,6 +616,15 @@ pub const Component = struct {
                 info.defaultNormalizedValue = 0.0;
                 info.flags = iface.ParameterFlags.kCanAutomate;
             },
+            5 => {
+                info.id = params.id_pitch;
+                writeStr128(&info.title, "Pitch");
+                writeStr128(&info.shortTitle, "Pitch");
+                writeStr128(&info.units, "st");
+                info.stepCount = 0;
+                info.defaultNormalizedValue = 0.5;
+                info.flags = iface.ParameterFlags.kCanAutomate;
+            },
             else => return t.kInvalidArgument,
         }
         return t.kResultOk;
@@ -628,6 +655,12 @@ pub const Component = struct {
                 writeStr128(string, s);
             },
             params.id_style => writeStr128(string, if (value >= 0.5) "Slow" else "Repeat"),
+            params.id_pitch => {
+                var buf: [16]u8 = undefined;
+                const semitones = params.pitchSemitonesFromNormalized(value);
+                const s = std.fmt.bufPrint(&buf, "{d:.1}", .{semitones}) catch return t.kInternalError;
+                writeStr128(string, s);
+            },
             else => return t.kInvalidArgument,
         }
         return t.kResultOk;
@@ -647,6 +680,7 @@ pub const Component = struct {
             params.id_depth => value * 100.0,
             params.id_rate => @floatFromInt(params.rateIndexFromNormalized(value)),
             params.id_smooth => params.fadeSecondsFromNormalized(value) * 1000.0,
+            params.id_pitch => params.pitchSemitonesFromNormalized(value),
             else => value,
         };
     }
@@ -657,6 +691,7 @@ pub const Component = struct {
             params.id_depth => plain / 100.0,
             params.id_rate => std.math.clamp(plain / 3.0, 0.0, 1.0),
             params.id_smooth => std.math.clamp(plain / 1000.0 / params.smooth_max_seconds, 0.0, 1.0),
+            params.id_pitch => params.pitchNormalizedFromSemitones(plain),
             else => plain,
         };
     }
@@ -921,6 +956,30 @@ const TestParameterChanges = struct {
     };
 };
 
+test "saved state remains compatible across appended parameters" {
+    var source = params.ParamState.init();
+    try std.testing.expect(source.setNormalized(params.id_style, 1.0));
+    try std.testing.expect(source.setNormalized(params.id_pitch, 1.0));
+    const bytes = encodeState(&source);
+
+    var from_v0_1 = params.ParamState.init();
+    try std.testing.expect(from_v0_1.setNormalized(params.id_style, 1.0));
+    try std.testing.expect(from_v0_1.setNormalized(params.id_pitch, 0.0));
+    decodeState(&from_v0_1, bytes[0..32]);
+    try std.testing.expectEqual(@as(f64, 0.0), from_v0_1.getNormalized(params.id_style));
+    try std.testing.expectEqual(@as(f64, 0.5), from_v0_1.getNormalized(params.id_pitch));
+
+    var from_early_v0_2 = params.ParamState.init();
+    decodeState(&from_early_v0_2, bytes[0..40]);
+    try std.testing.expectEqual(@as(f64, 1.0), from_early_v0_2.getNormalized(params.id_style));
+    try std.testing.expectEqual(@as(f64, 0.5), from_early_v0_2.getNormalized(params.id_pitch));
+
+    var current = params.ParamState.init();
+    decodeState(&current, &bytes);
+    try std.testing.expectEqual(@as(f64, 1.0), current.getNormalized(params.id_style));
+    try std.testing.expectEqual(@as(f64, 1.0), current.getNormalized(params.id_pitch));
+}
+
 test "queryInterface round-trip and refcount" {
     const c = try Component.create(std.testing.allocator);
     const unk: *iface.FUnknown = @ptrCast(&c.comp);
@@ -950,6 +1009,9 @@ test "controller reports all automatable params" {
         info.flags,
     );
     try std.testing.expectEqual(@as(f64, 0.0), info.defaultNormalizedValue);
+    try std.testing.expectEqual(t.kResultOk, ctrl.vtable.getParameterInfo(ctrl, 5, &info));
+    try std.testing.expectEqual(params.id_pitch, info.id);
+    try std.testing.expectEqual(@as(f64, 0.5), info.defaultNormalizedValue);
     try std.testing.expectEqual(t.kResultOk, ctrl.vtable.getParameterInfo(ctrl, 1, &info));
     try std.testing.expectEqual(@as(u32, 1), info.id);
     try std.testing.expectEqual(@as(i32, 0), info.stepCount);
@@ -968,6 +1030,8 @@ test "controller reports all automatable params" {
     try std.testing.expectEqual(@as(f64, 0.0), ctrl.vtable.normalizedParamToPlain(ctrl, 2, 0.0)); // 1/2T = index 0
     try std.testing.expectEqual(@as(f64, 3.0), ctrl.vtable.normalizedParamToPlain(ctrl, 2, 1.0)); // 1/16T = index 3
     try std.testing.expectEqual(@as(f64, 50.0), ctrl.vtable.normalizedParamToPlain(ctrl, 3, 1.0)); // 50ms
+    try std.testing.expectEqual(params.pitch_min_semitones, ctrl.vtable.normalizedParamToPlain(ctrl, 5, 0.0));
+    try std.testing.expectEqual(params.pitch_max_semitones, ctrl.vtable.normalizedParamToPlain(ctrl, 5, 1.0));
     try std.testing.expectEqual(t.kInvalidArgument, ctrl.vtable.setParamNormalized(ctrl, 99, 0.5));
 }
 
@@ -1043,7 +1107,7 @@ test "parameter changes take effect at their sample offset" {
     try std.testing.expect(c.state.setNormalized(params.id_depth, 0));
     // This test targets automation timing rather than startup behavior, so
     // mark the zeroed ring as fully primed to make the wet transition visible.
-    if (c.engine) |*engine| engine.valid_samples = engine.cap - 1;
+    if (c.engine) |*engine| engine.ring.valid_samples = engine.ring.capacity() - 1;
 
     const points = [_]TestParamPoint{.{ .offset = 32, .value = 1 }};
     var queue = TestParamQueue{

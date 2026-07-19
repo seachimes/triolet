@@ -17,6 +17,7 @@ and breaks, done.
 | 2 | Rate   | 1/2T, 1/4T, 1/8T, 1/16T  | Triplet rate: 3 hits per 4 / 2 / 1 / 0.5 beats.        |
 | 3 | Smooth | 1–50 ms                  | Crossfade length at grain boundaries.                  |
 | 4 | Style  | Repeat / Slow             | Repeat preserves pitch; Slow plays at 0.75× speed.     |
+| 5 | Pitch  | −24–+24 st                | Shifts the wet signal; about +5 st restores Slow's pitch. |
 
 There is no custom GUI; the host's generic parameter view is used.
 
@@ -33,6 +34,7 @@ Requires Zig 0.16.0.
 zig build              # native shared library (debug)
 zig build test         # unit tests
 zig build integration  # dlopen harness driving the full VST 3 ABI
+zig build benchmark    # ReleaseFast worst-case Pitch throughput
 zig build package      # ReleaseFast .vst3 bundles for all targets
 ```
 
@@ -66,6 +68,11 @@ may need to ad-hoc codesign or clear quarantine.
   source subdivisions expand to fill a four-subdivision span, producing a
   triplet feel and a varispeed pitch drop of about five semitones. Cycle resets
   are crossfaded.
+- Pitch applies stereo-aware, waveform-matched overlapping grains to either
+  Style without changing its rhythmic motion. `0 st` bypasses pitch processing
+  exactly; on Slow, approximately `+4.98 st` restores the input pitch. The
+  intentionally wide ±24 st range can also be used for octave effects and more
+  pronounced artifacts.
 - `process()` is realtime-safe: no allocation, no locks. Parameters cross
   threads as atomics.
 - Single-component design: one object implements both the processor and the

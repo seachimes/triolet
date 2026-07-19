@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     check(proc.vtable.setupProcessing(proc, &setup) == t.kResultOk, "setupProcessing failed");
     check(comp.vtable.setActive(comp, 1) == t.kResultOk, "setActive failed");
     check(proc.vtable.setProcessing(proc, 1) == t.kResultOk, "setProcessing failed");
-    check(ctrl.vtable.getParameterCount(ctrl) == 5, "parameter count != 5");
+    check(ctrl.vtable.getParameterCount(ctrl) == 6, "parameter count != 6");
 
     var in_l: [block]f32 = undefined;
     var in_r: [block]f32 = undefined;
@@ -105,6 +105,19 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
     check(max_abs > 0.1, "output is silent");
 
+    // Pitch is shared by both styles; exercise it on Repeat first.
+    check(ctrl.vtable.setParamNormalized(ctrl, 5, 0.75) == t.kResultOk, "set repeat pitch failed"); // +12 st
+    for (0..4) |_| {
+        fillSine(&in_l, &in_r, pos);
+        ctx.projectTimeSamples = pos;
+        check(proc.vtable.process(proc, &data) == t.kResultOk, "process (repeat pitch) failed");
+        for (out_l, out_r) |l, r| {
+            check(std.math.isFinite(l) and std.math.isFinite(r), "non-finite repeat pitch output");
+        }
+        pos += block;
+    }
+    check(ctrl.vtable.setParamNormalized(ctrl, 5, 0.5) == t.kResultOk, "reset pitch failed");
+
     // Slow style: the full ABI path remains finite and audible.
     check(ctrl.vtable.setParamNormalized(ctrl, 4, 1.0) == t.kResultOk, "set style failed");
     max_abs = 0;
@@ -119,6 +132,19 @@ pub fn main(init: std.process.Init.Minimal) !void {
         pos += block;
     }
     check(max_abs > 0.1, "slow output is silent");
+
+    // Pitch correction on Slow: exercise the added parameter through the ABI.
+    const restore_pitch_normalized = 0.5 + (12.0 * std.math.log2(4.0 / 3.0)) / 48.0;
+    check(ctrl.vtable.setParamNormalized(ctrl, 5, restore_pitch_normalized) == t.kResultOk, "set pitch failed");
+    for (0..4) |_| {
+        fillSine(&in_l, &in_r, pos);
+        ctx.projectTimeSamples = pos;
+        check(proc.vtable.process(proc, &data) == t.kResultOk, "process (pitch) failed");
+        for (out_l, out_r) |l, r| {
+            check(std.math.isFinite(l) and std.math.isFinite(r), "non-finite pitched output");
+        }
+        pos += block;
+    }
 
     // Bypassed: bit-exact passthrough once the mix ramp settles
     check(ctrl.vtable.setParamNormalized(ctrl, 0, 1.0) == t.kResultOk, "set bypass failed");
