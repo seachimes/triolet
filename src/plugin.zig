@@ -204,9 +204,9 @@ pub const Component = struct {
     fn compSetState(self_i: *iface.IComponent, stream_o: ?*iface.IBStream) callconv(.c) t.tresult {
         const self = fromComp(self_i);
         const stream = stream_o orelse return t.kResultFalse;
-        var buf: [32]u8 = undefined;
+        var buf: [40]u8 = undefined;
         var nread: i32 = 0;
-        const res = stream.vtable.read(stream, &buf, 32, &nread);
+        const res = stream.vtable.read(stream, &buf, 40, &nread);
         if (res != t.kResultOk and res != t.kResultFalse) return t.kResultOk;
         if (nread < 16) return t.kResultOk; // empty stream: keep defaults
         const bypass: f64 = @bitCast(std.mem.readInt(u64, buf[0..8], .little));
@@ -222,19 +222,24 @@ pub const Component = struct {
             const smooth: f64 = @bitCast(std.mem.readInt(u64, buf[24..32], .little));
             _ = self.state.setNormalized(params.id_smooth, smooth);
         }
+        if (nread >= 40) {
+            const style: f64 = @bitCast(std.mem.readInt(u64, buf[32..40], .little));
+            _ = self.state.setNormalized(params.id_style, style);
+        }
         return t.kResultOk;
     }
 
     fn compGetState(self_i: *iface.IComponent, stream_o: ?*iface.IBStream) callconv(.c) t.tresult {
         const self = fromComp(self_i);
         const stream = stream_o orelse return t.kResultFalse;
-        var buf: [32]u8 = undefined;
+        var buf: [40]u8 = undefined;
         std.mem.writeInt(u64, buf[0..8], @bitCast(self.state.getNormalized(params.id_bypass)), .little);
         std.mem.writeInt(u64, buf[8..16], @bitCast(self.state.getNormalized(params.id_depth)), .little);
         std.mem.writeInt(u64, buf[16..24], @bitCast(self.state.getNormalized(params.id_rate)), .little);
         std.mem.writeInt(u64, buf[24..32], @bitCast(self.state.getNormalized(params.id_smooth)), .little);
+        std.mem.writeInt(u64, buf[32..40], @bitCast(self.state.getNormalized(params.id_style)), .little);
         var nwritten: i32 = 0;
-        if (stream.vtable.write(stream, &buf, 32, &nwritten) != t.kResultOk or nwritten != 32) {
+        if (stream.vtable.write(stream, &buf, 40, &nwritten) != t.kResultOk or nwritten != 40) {
             return t.kResultFalse;
         }
         return t.kResultOk;
@@ -409,6 +414,7 @@ pub const Component = struct {
                 segment_transport,
                 snap.enabled,
                 snap.depth,
+                snap.slow,
                 snap.cycle_beats,
                 snap.fade_seconds,
             );
@@ -584,6 +590,14 @@ pub const Component = struct {
                 info.defaultNormalizedValue = 0.1; // 5 ms
                 info.flags = iface.ParameterFlags.kCanAutomate;
             },
+            4 => {
+                info.id = params.id_style;
+                writeStr128(&info.title, "Style");
+                writeStr128(&info.shortTitle, "Style");
+                info.stepCount = 1;
+                info.defaultNormalizedValue = 0.0;
+                info.flags = iface.ParameterFlags.kCanAutomate;
+            },
             else => return t.kInvalidArgument,
         }
         return t.kResultOk;
@@ -613,6 +627,7 @@ pub const Component = struct {
                 const s = std.fmt.bufPrint(&buf, "{d}", .{ms}) catch return t.kInternalError;
                 writeStr128(string, s);
             },
+            params.id_style => writeStr128(string, if (value >= 0.5) "Slow" else "Repeat"),
             else => return t.kInvalidArgument,
         }
         return t.kResultOk;
@@ -759,7 +774,7 @@ const Factory = struct {
         copyAscii(&info.name, "triolet");
         copyAscii(&info.subCategories, "Fx");
         copyAscii(&info.vendor, "seachimes");
-        copyAscii(&info.version, "0.1.1");
+        copyAscii(&info.version, "0.2.0");
         copyAscii(&info.sdkVersion, "VST 3.8");
         return t.kResultOk;
     }
@@ -946,6 +961,10 @@ test "controller reports all automatable params" {
     try std.testing.expectEqual(params.rate_step_count, info.stepCount);
     try std.testing.expectEqual(t.kResultOk, ctrl.vtable.getParameterInfo(ctrl, 3, &info));
     try std.testing.expectEqual(params.id_smooth, info.id);
+    try std.testing.expectEqual(t.kResultOk, ctrl.vtable.getParameterInfo(ctrl, 4, &info));
+    try std.testing.expectEqual(params.id_style, info.id);
+    try std.testing.expectEqual(@as(i32, 1), info.stepCount);
+    try std.testing.expectEqual(@as(f64, 0.0), info.defaultNormalizedValue);
     try std.testing.expectEqual(@as(f64, 0.0), ctrl.vtable.normalizedParamToPlain(ctrl, 2, 0.0)); // 1/2T = index 0
     try std.testing.expectEqual(@as(f64, 3.0), ctrl.vtable.normalizedParamToPlain(ctrl, 2, 1.0)); // 1/16T = index 3
     try std.testing.expectEqual(@as(f64, 50.0), ctrl.vtable.normalizedParamToPlain(ctrl, 3, 1.0)); // 50ms

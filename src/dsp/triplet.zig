@@ -26,8 +26,16 @@ const DelayTiming = struct {
     cap: usize,
 
     fn delayAt(self: DelayTiming, sample_offset: usize) usize {
+        return self.delayAtPhase(self.phaseAt(sample_offset));
+    }
+
+    fn delayAtPhase(self: DelayTiming, phase: f64) usize {
+        return @min(@as(usize, @intFromFloat(delayForPosition(phase, self.cycle_len))), self.cap - 1);
+    }
+
+    fn phaseAt(self: DelayTiming, sample_offset: usize) f64 {
         const offset: f64 = @floatFromInt(sample_offset);
-        return @min(@as(usize, @intFromFloat(delayForPosition(self.start_samples + offset, self.cycle_len))), self.cap - 1);
+        return @mod(self.start_samples + offset, self.cycle_len);
     }
 };
 
@@ -43,6 +51,13 @@ pub const TripletEngine = struct {
     fade_pos: usize,
     fade_total: usize, // length of the fade in progress
     fade_len: usize, // next fade length, from the Smooth parameter
+    slow_last_phase: f64,
+    slow_phase_valid: bool,
+    slow_fade_pos: usize,
+    slow_fade_total: usize,
+    slow_old_delay: f64,
+    style_mix: f32,
+    style_initialized: bool,
     mix: f32,
 
     /// Ring covers the worst-case delay: 1/2T at 20 BPM = 8 s, plus one
@@ -68,6 +83,13 @@ pub const TripletEngine = struct {
             .fade_pos = 0,
             .fade_total = @intFromFloat(@round(sample_rate * 0.005)),
             .fade_len = @intFromFloat(@round(sample_rate * 0.005)),
+            .slow_last_phase = 0,
+            .slow_phase_valid = false,
+            .slow_fade_pos = 0,
+            .slow_fade_total = 0,
+            .slow_old_delay = 0,
+            .style_mix = 0,
+            .style_initialized = false,
             .mix = 0,
         };
         self.reset();
@@ -87,6 +109,12 @@ pub const TripletEngine = struct {
         self.cur_delay = 0;
         self.prev_delay = 0;
         self.fade_pos = self.fade_total; // marks fade finished
+        self.slow_last_phase = 0;
+        self.slow_phase_valid = false;
+        self.slow_fade_pos = self.slow_fade_total;
+        self.slow_old_delay = 0;
+        self.style_mix = 0;
+        self.style_initialized = false;
         self.mix = 0;
     }
 
@@ -94,6 +122,18 @@ pub const TripletEngine = struct {
         // delay < cap, so a conditional subtract avoids the per-sample modulo
         const idx = write_pos + cap - delay;
         return ring[if (idx >= cap) idx - cap else idx];
+    }
+
+    fn tapFractional(self: *const TripletEngine, ring: []const f32, dry: f32, requested_delay: f64) f32 {
+        const delay = std.math.clamp(requested_delay, 0.0, @as(f64, @floatFromInt(self.cap - 1)));
+        const base: usize = @intFromFloat(@floor(delay));
+        const frac: f32 = @floatCast(delay - @as(f64, @floatFromInt(base)));
+        const newest_required = if (frac > 0) base + 1 else base;
+        if (newest_required > self.valid_samples or newest_required >= self.cap) return dry;
+        const a = tap(ring, self.cap, self.write_pos, base);
+        if (frac == 0) return a;
+        const b = tap(ring, self.cap, self.write_pos, base + 1);
+        return a + frac * (b - a);
     }
 
     fn delayTiming(self: *const TripletEngine, transport: Transport, cycle_beats: f64) DelayTiming {
@@ -116,6 +156,7 @@ pub const TripletEngine = struct {
         transport: Transport,
         enabled: bool,
         depth: f32,
+        style_slow: bool,
         cycle_beats: f64,
         fade_seconds: f64,
     ) void {
@@ -126,6 +167,12 @@ pub const TripletEngine = struct {
         const mix_step: f32 = @floatCast(1.0 / (self.sample_rate * 0.005)); // 5 ms on/off ramp
         const timing = if (active) self.delayTiming(transport, cycle_beats) else null;
         self.fade_len = @max(1, @as(usize, @intFromFloat(@round(std.math.clamp(fade_seconds, 0.0, 0.5) * self.sample_rate))));
+        const style_target: f32 = if (style_slow) 1.0 else 0.0;
+        if (!self.style_initialized) {
+            self.style_mix = style_target;
+            self.style_initialized = true;
+        }
+        const style_step: f32 = 1.0 / @as(f32, @floatFromInt(self.fade_len));
 
         for (0..n) |i| {
             const dry_l = in_l[i];
@@ -133,9 +180,10 @@ pub const TripletEngine = struct {
             // write before read so delay 0 yields dry
             self.ring_l[self.write_pos] = dry_l;
             self.ring_r[self.write_pos] = dry_r;
+            const phase = if (active) timing.?.phaseAt(i) else 0;
 
             if (active) {
-                const wanted_delay = timing.?.delayAt(i);
+                const wanted_delay = timing.?.delayAtPhase(phase);
                 // Delay zero is the just-written sample. Larger delays require
                 // that many previously received samples; use dry until ready.
                 const d = if (wanted_delay <= self.valid_samples) wanted_delay else 0;
@@ -152,16 +200,62 @@ pub const TripletEngine = struct {
                 self.fade_total = self.fade_len;
             }
 
-            var wet_l = tap(self.ring_l, self.cap, self.write_pos, self.cur_delay);
-            var wet_r = tap(self.ring_r, self.cap, self.write_pos, self.cur_delay);
+            var repeat_l = tap(self.ring_l, self.cap, self.write_pos, self.cur_delay);
+            var repeat_r = tap(self.ring_r, self.cap, self.write_pos, self.cur_delay);
             if (self.fade_pos < self.fade_total) {
                 const w: f32 = @as(f32, @floatFromInt(self.fade_pos)) / @as(f32, @floatFromInt(self.fade_total));
                 const gi = @cos(w * std.math.pi / 2.0);
                 const go = @sin(w * std.math.pi / 2.0);
-                wet_l = tap(self.ring_l, self.cap, self.write_pos, self.prev_delay) * gi + wet_l * go;
-                wet_r = tap(self.ring_r, self.cap, self.write_pos, self.prev_delay) * gi + wet_r * go;
+                repeat_l = tap(self.ring_l, self.cap, self.write_pos, self.prev_delay) * gi + repeat_l * go;
+                repeat_r = tap(self.ring_r, self.cap, self.write_pos, self.prev_delay) * gi + repeat_r * go;
                 self.fade_pos += 1;
             }
+
+            var slow_l = dry_l;
+            var slow_r = dry_r;
+            if (active) {
+                if (self.slow_phase_valid) {
+                    const expected_phase = @mod(self.slow_last_phase + 1.0, timing.?.cycle_len);
+                    if (phase < self.slow_last_phase or @abs(phase - expected_phase) > 0.5) {
+                        self.slow_fade_pos = 0;
+                        self.slow_fade_total = self.fade_len;
+                        self.slow_old_delay = self.slow_last_phase * 0.25 + 0.25;
+                    }
+                }
+                self.slow_last_phase = phase;
+                self.slow_phase_valid = true;
+
+                if (self.style_mix > 0 or style_target > 0) {
+                    // A delay increasing by 0.25 samples per output sample
+                    // makes the read head advance at 0.75x, about five
+                    // semitones down.
+                    const delay = phase * 0.25;
+                    slow_l = self.tapFractional(self.ring_l, dry_l, delay);
+                    slow_r = self.tapFractional(self.ring_r, dry_r, delay);
+                    if (self.slow_fade_pos < self.slow_fade_total) {
+                        const w: f32 = @as(f32, @floatFromInt(self.slow_fade_pos)) /
+                            @as(f32, @floatFromInt(self.slow_fade_total));
+                        const gi = @cos(w * std.math.pi / 2.0);
+                        const go = @sin(w * std.math.pi / 2.0);
+                        slow_l = self.tapFractional(self.ring_l, dry_l, self.slow_old_delay) * gi + slow_l * go;
+                        slow_r = self.tapFractional(self.ring_r, dry_r, self.slow_old_delay) * gi + slow_r * go;
+                    }
+                }
+                if (self.slow_fade_pos < self.slow_fade_total) {
+                    self.slow_old_delay += 0.25;
+                    self.slow_fade_pos += 1;
+                }
+            } else {
+                self.slow_phase_valid = false;
+            }
+
+            if (self.style_mix < style_target) {
+                self.style_mix = @min(self.style_mix + style_step, style_target);
+            } else if (self.style_mix > style_target) {
+                self.style_mix = @max(self.style_mix - style_step, style_target);
+            }
+            const wet_l = repeat_l + self.style_mix * (slow_l - repeat_l);
+            const wet_r = repeat_r + self.style_mix * (slow_r - repeat_r);
 
             if (self.mix < target) {
                 self.mix = @min(self.mix + mix_step, target);
@@ -246,7 +340,7 @@ test "mid-cycle startup stays dry until the requested history exists" {
         .project_time_music = 0.5,
     };
 
-    e.process(&input, &input, &output_l, &output_r, transport, true, 1.0, 1.0, 0.005);
+    e.process(&input, &input, &output_l, &output_r, transport, true, 1.0, false, 1.0, 0.005);
     try std.testing.expectEqualSlices(f32, &input, &output_l);
     try std.testing.expectEqualSlices(f32, &input, &output_r);
     try std.testing.expectEqual(@as(usize, input.len), e.valid_samples);
@@ -260,7 +354,7 @@ test "disabled is bit-exact passthrough" {
     var out: [1024]f32 = undefined;
     for (0..1024) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e.process(&in, &in, &out, &out, t, false, 1.0, 1.0, 0.005);
+    e.process(&in, &in, &out, &out, t, false, 1.0, false, 1.0, 0.005);
     for (0..1024) |i| try std.testing.expectEqual(in[i], out[i]);
 }
 
@@ -275,7 +369,7 @@ test "enabled repeats first grain of the beat" {
     defer alloc.free(out);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
     for (0..n) |i| in[i] = @floatFromInt(i % 997);
-    e.process(in, in, out, out, t, true, 1.0, 1.0, 0.005);
+    e.process(in, in, out, out, t, true, 1.0, false, 1.0, 0.005);
     // grain 0 is passthrough (dry==wet even during the mix ramp)
     for (0..2000) |p| try std.testing.expectApproxEqAbs(in[p], out[p], 1e-4);
     // grain 1: past the 240-sample fade, expect in[p-8000]
@@ -292,7 +386,7 @@ test "not playing falls back to passthrough" {
     var out: [1024]f32 = undefined;
     for (0..1024) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = false, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e.process(&in, &in, &out, &out, t, true, 1.0, 1.0, 0.005);
+    e.process(&in, &in, &out, &out, t, true, 1.0, false, 1.0, 0.005);
     for (0..1024) |i| try std.testing.expectEqual(in[i], out[i]);
 }
 
@@ -310,7 +404,7 @@ test "adversarial: extreme tempos stay finite and bounded" {
         var pos: i64 = 0;
         for (0..20) |_| {
             const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = bpm, .project_time_samples = pos };
-            e.process(&in, &in, &out, &out, t, true, 1.0, 1.0, 0.005);
+            e.process(&in, &in, &out, &out, t, true, 1.0, false, 1.0, 0.005);
             for (out) |v| {
                 try std.testing.expect(std.math.isFinite(v));
                 try std.testing.expect(@abs(v) <= 2.0); // <= ~1.41x input even mid-fade
@@ -328,7 +422,7 @@ test "adversarial: NaN tempo is treated as inactive" {
     var out: [256]f32 = undefined;
     for (0..256) |i| in[i] = @floatFromInt(i % 97);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = std.math.nan(f64), .project_time_samples = 0 };
-    e.process(&in, &in, &out, &out, t, true, 1.0, 1.0, 0.005);
+    e.process(&in, &in, &out, &out, t, true, 1.0, false, 1.0, 0.005);
     for (0..256) |i| try std.testing.expectEqual(in[i], out[i]); // mix stays 0
 }
 
@@ -340,7 +434,7 @@ test "adversarial: negative project time (count-in) is safe" {
     var out: [512]f32 = undefined;
     for (0..512) |i| in[i] = @floatFromInt(i % 97);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = -48000 };
-    e.process(&in, &in, &out, &out, t, true, 1.0, 1.0, 0.005);
+    e.process(&in, &in, &out, &out, t, true, 1.0, false, 1.0, 0.005);
     for (out) |v| try std.testing.expect(std.math.isFinite(v));
 }
 
@@ -362,8 +456,8 @@ test "adversarial: in-place processing (in==out) matches out-of-place" {
         inplace[i] = src[i];
     }
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e1.process(src, src, out, out, t, true, 1.0, 1.0, 0.005);
-    e2.process(inplace, inplace, inplace, inplace, t, true, 1.0, 1.0, 0.005); // in==out
+    e1.process(src, src, out, out, t, true, 1.0, false, 1.0, 0.005);
+    e2.process(inplace, inplace, inplace, inplace, t, true, 1.0, false, 1.0, 0.005); // in==out
     for (0..n) |i| try std.testing.expectEqual(out[i], inplace[i]);
 }
 
@@ -378,7 +472,7 @@ test "rate 1/4T: grain spans two beats" {
     defer alloc.free(out);
     for (0..n) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e.process(in, in, out, out, t, true, 1.0, 2.0, 0.005);
+    e.process(in, in, out, out, t, true, 1.0, false, 2.0, 0.005);
     for (18000..31000) |p| try std.testing.expectApproxEqAbs(in[p - 16000], out[p], 1e-4);
     for (34000..47000) |p| try std.testing.expectApproxEqAbs(in[p - 32000], out[p], 1e-4);
 }
@@ -394,7 +488,7 @@ test "rate 1/16T: grain spans half beat" {
     defer alloc.free(out);
     for (0..n) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e.process(in, in, out, out, t, true, 1.0, 0.5, 0.005);
+    e.process(in, in, out, out, t, true, 1.0, false, 0.5, 0.005);
     for (5000..7800) |p| try std.testing.expectApproxEqAbs(in[p - 4000], out[p], 1e-4);
     for (9000..11800) |p| try std.testing.expectApproxEqAbs(in[p - 8000], out[p], 1e-4);
 }
@@ -411,7 +505,7 @@ test "smooth widens the crossfade window" {
     for (0..n) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
     // 20 ms fade = 960 samples: 300 past the boundary is still blending
-    e.process(in, in, out, out, t, true, 1.0, 1.0, 0.02);
+    e.process(in, in, out, out, t, true, 1.0, false, 1.0, 0.02);
     const p = 8300;
     try std.testing.expect(@abs(out[p] - in[p - 8000]) > 5.0); // not wet yet
     try std.testing.expect(@abs(out[p] - in[p]) > 5.0); // not dry either
@@ -430,7 +524,45 @@ test "rate 1/2T: grain spans four beats" {
     defer alloc.free(out);
     for (0..n) |i| in[i] = @floatFromInt(i % 997);
     const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
-    e.process(in, in, out, out, t, true, 1.0, 4.0, 0.005);
+    e.process(in, in, out, out, t, true, 1.0, false, 4.0, 0.005);
     for (34000..63000) |p| try std.testing.expectApproxEqAbs(in[p - 32000], out[p], 1e-4);
     for (66000..95000) |p| try std.testing.expectApproxEqAbs(in[p - 64000], out[p], 1e-4);
+}
+
+test "slow style reads the ring at three-quarter speed" {
+    const alloc = std.testing.allocator;
+    var e = try TripletEngine.init(alloc, 48_000);
+    defer e.deinit(alloc);
+    const n = 12_000;
+    const in = try alloc.alloc(f32, n);
+    defer alloc.free(in);
+    const out = try alloc.alloc(f32, n);
+    defer alloc.free(out);
+    for (0..n) |i| in[i] = @floatFromInt(i);
+    const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 0 };
+
+    e.process(in, in, out, out, t, true, 1.0, true, 1.0, 0.005);
+
+    // Before the first cycle reset, a ramp makes the fractional read position
+    // directly observable: output sample p reads source sample 0.75*p.
+    for (1000..11_000) |p| {
+        const expected = @as(f32, @floatFromInt(p)) * 0.75;
+        try std.testing.expectApproxEqAbs(expected, out[p], 1e-3);
+    }
+}
+
+test "style changes are smoothed" {
+    const alloc = std.testing.allocator;
+    var e = try TripletEngine.init(alloc, 48_000);
+    defer e.deinit(alloc);
+    var in: [512]f32 = undefined;
+    var out: [512]f32 = undefined;
+    for (0..512) |i| in[i] = @floatFromInt(i);
+    const t: Transport = .{ .playing = true, .tempo_valid = true, .tempo = 120, .project_time_samples = 1000 };
+
+    e.process(&in, &in, &out, &out, t, true, 1.0, false, 1.0, 0.005);
+    try std.testing.expectEqual(@as(f32, 0), e.style_mix);
+    e.process(&in, &in, &out, &out, t, true, 1.0, true, 1.0, 0.005);
+    try std.testing.expect(e.style_mix > 0 and e.style_mix <= 1);
+    for (out) |sample| try std.testing.expect(std.math.isFinite(sample));
 }

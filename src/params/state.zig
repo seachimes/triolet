@@ -1,10 +1,11 @@
 const std = @import("std");
 
-pub const param_count: i32 = 4;
+pub const param_count: i32 = 5;
 pub const id_bypass: u32 = 0;
 pub const id_depth: u32 = 1;
 pub const id_rate: u32 = 2;
 pub const id_smooth: u32 = 3;
+pub const id_style: u32 = 4;
 
 /// Rate steps: 0=1/2T (4-beat cycle), 1=1/4T (2), 2=1/8T (1), 3=1/16T (0.5).
 pub const rate_step_count: i32 = 3;
@@ -37,6 +38,7 @@ pub const Snapshot = struct {
     depth: f32,
     cycle_beats: f64,
     fade_seconds: f64,
+    slow: bool,
 };
 
 /// Lock-free sharing between host and audio threads: f64 bits in u64 atomics.
@@ -45,6 +47,7 @@ pub const ParamState = struct {
     depth: std.atomic.Value(u64),
     rate: std.atomic.Value(u64),
     smooth: std.atomic.Value(u64),
+    style: std.atomic.Value(u64),
 
     pub fn init() ParamState {
         return .{
@@ -52,6 +55,7 @@ pub const ParamState = struct {
             .depth = std.atomic.Value(u64).init(@bitCast(@as(f64, 1.0))),
             .rate = std.atomic.Value(u64).init(@bitCast(rate_default_normalized)),
             .smooth = std.atomic.Value(u64).init(@bitCast(@as(f64, 0.1))), // default 5ms
+            .style = std.atomic.Value(u64).init(@bitCast(@as(f64, 0.0))), // Repeat
         };
     }
 
@@ -61,6 +65,7 @@ pub const ParamState = struct {
             id_depth => &self.depth,
             id_rate => &self.rate,
             id_smooth => &self.smooth,
+            id_style => &self.style,
             else => null,
         };
     }
@@ -83,6 +88,7 @@ pub const ParamState = struct {
             .depth = @floatCast(self.getNormalized(id_depth)),
             .cycle_beats = cycleBeatsFromNormalized(self.getNormalized(id_rate)),
             .fade_seconds = fadeSecondsFromNormalized(self.getNormalized(id_smooth)),
+            .slow = self.getNormalized(id_style) >= 0.5,
         };
     }
 };
@@ -97,11 +103,21 @@ test "defaults" {
     try std.testing.expectEqual(@as(f64, 1.0), s.getNormalized(id_depth));
     try std.testing.expectEqual(rate_default_normalized, s.getNormalized(id_rate));
     try std.testing.expectEqual(@as(f64, 0.1), s.getNormalized(id_smooth));
+    try std.testing.expectEqual(@as(f64, 0.0), s.getNormalized(id_style));
     const snap = s.snapshot();
     try std.testing.expect(snap.enabled);
     try std.testing.expectEqual(@as(f32, 1.0), snap.depth);
     try std.testing.expectEqual(@as(f64, 1.0), snap.cycle_beats); // 1/8T
     try std.testing.expectApproxEqAbs(@as(f64, 0.005), snap.fade_seconds, 1e-9); // 5ms
+    try std.testing.expect(!snap.slow);
+}
+
+test "style mapping" {
+    var s = ParamState.init();
+    try std.testing.expect(s.setNormalized(id_style, 0.49));
+    try std.testing.expect(!s.snapshot().slow);
+    try std.testing.expect(s.setNormalized(id_style, 0.5));
+    try std.testing.expect(s.snapshot().slow);
 }
 
 test "set/get/clamp/invalid id" {

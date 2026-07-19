@@ -16,6 +16,7 @@ and breaks, done.
 | 1 | Depth  | 0–100 %                  | Wet/dry mix.                                           |
 | 2 | Rate   | 1/2T, 1/4T, 1/8T, 1/16T  | Triplet rate: 3 hits per 4 / 2 / 1 / 0.5 beats.        |
 | 3 | Smooth | 1–50 ms                  | Crossfade length at grain boundaries.                  |
+| 4 | Style  | Repeat / Slow             | Repeat preserves pitch; Slow plays at 0.75× speed.     |
 
 There is no custom GUI; the host's generic parameter view is used.
 
@@ -57,10 +58,14 @@ may need to ad-hoc codesign or clear quarantine.
 
 ## Design notes
 
-- Grain repeat via switched delay taps: `cycle = beats(rate)`, delay =
+- Repeat uses switched delay taps: `cycle = beats(rate)`, delay =
   `grain_index * cycle/3`, with equal-power crossfades on tap switches.
   Grain length equals the subdivision, so there is no resampling and no pitch
   shift.
+- Slow reads the same ring buffer at 0.75× using linear interpolation. Three
+  source subdivisions expand to fill a four-subdivision span, producing a
+  triplet feel and a varispeed pitch drop of about five semitones. Cycle resets
+  are crossfaded.
 - `process()` is realtime-safe: no allocation, no locks. Parameters cross
   threads as atomics.
 - Single-component design: one object implements both the processor and the

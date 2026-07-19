@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     check(proc.vtable.setupProcessing(proc, &setup) == t.kResultOk, "setupProcessing failed");
     check(comp.vtable.setActive(comp, 1) == t.kResultOk, "setActive failed");
     check(proc.vtable.setProcessing(proc, 1) == t.kResultOk, "setProcessing failed");
-    check(ctrl.vtable.getParameterCount(ctrl) == 4, "parameter count != 4");
+    check(ctrl.vtable.getParameterCount(ctrl) == 5, "parameter count != 5");
 
     var in_l: [block]f32 = undefined;
     var in_r: [block]f32 = undefined;
@@ -104,6 +104,21 @@ pub fn main(init: std.process.Init.Minimal) !void {
         pos += block;
     }
     check(max_abs > 0.1, "output is silent");
+
+    // Slow style: the full ABI path remains finite and audible.
+    check(ctrl.vtable.setParamNormalized(ctrl, 4, 1.0) == t.kResultOk, "set style failed");
+    max_abs = 0;
+    for (0..4) |_| {
+        fillSine(&in_l, &in_r, pos);
+        ctx.projectTimeSamples = pos;
+        check(proc.vtable.process(proc, &data) == t.kResultOk, "process (slow) failed");
+        for (out_l, out_r) |l, r| {
+            check(std.math.isFinite(l) and std.math.isFinite(r), "non-finite slow output");
+            max_abs = @max(max_abs, @abs(l));
+        }
+        pos += block;
+    }
+    check(max_abs > 0.1, "slow output is silent");
 
     // Bypassed: bit-exact passthrough once the mix ramp settles
     check(ctrl.vtable.setParamNormalized(ctrl, 0, 1.0) == t.kResultOk, "set bypass failed");
