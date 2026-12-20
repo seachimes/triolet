@@ -34,7 +34,7 @@ const DelayTiming = struct {
     }
 
     fn delayAtPhase(self: DelayTiming, phase: f64) usize {
-        return @min(@as(usize, @intFromFloat(delayForPosition(phase, self.cycle_len))), self.cap - 1);
+        return @min(@as(usize, @trunc(delayForPosition(phase, self.cycle_len))), self.cap - 1);
     }
 
     fn phaseAt(self: DelayTiming, sample_offset: usize) f64 {
@@ -68,7 +68,7 @@ pub const TripletEngine = struct {
         if (!std.math.isFinite(sample_rate) or sample_rate < 1.0 or sample_rate > max_sample_rate) {
             return error.InvalidSampleRate;
         }
-        const cap = @as(usize, @intFromFloat(@ceil(sample_rate * 8.0))) + 1;
+        const cap = @as(usize, @ceil(sample_rate * 8.0)) + 1;
         var ring = try StereoRing.init(alloc, cap);
         errdefer ring.deinit(alloc);
         const pitch_shifter = try pitch_dsp.PitchShifter.init(alloc, sample_rate);
@@ -78,8 +78,8 @@ pub const TripletEngine = struct {
             .cur_delay = 0,
             .prev_delay = 0,
             .fade_pos = 0,
-            .fade_total = @intFromFloat(@round(sample_rate * 0.005)),
-            .fade_len = @intFromFloat(@round(sample_rate * 0.005)),
+            .fade_total = @round(sample_rate * 0.005),
+            .fade_len = @round(sample_rate * 0.005),
             .slow_last_phase = 0,
             .slow_phase_valid = false,
             .slow_fade_pos = 0,
@@ -145,7 +145,7 @@ pub const TripletEngine = struct {
         const target: f32 = if (active) std.math.clamp(depth, 0.0, 1.0) else 0.0;
         const mix_step: f32 = @floatCast(1.0 / (self.sample_rate * 0.005)); // 5 ms on/off ramp
         const timing = if (active) self.delayTiming(transport, cycle_beats) else null;
-        self.fade_len = @max(1, @as(usize, @intFromFloat(@round(std.math.clamp(fade_seconds, 0.0, 0.5) * self.sample_rate))));
+        self.fade_len = @max(1, @as(usize, @round(std.math.clamp(fade_seconds, 0.0, 0.5) * self.sample_rate)));
         const style_target: f32 = if (style_slow) 1.0 else 0.0;
         if (!self.style_initialized) {
             self.style_mix = style_target;

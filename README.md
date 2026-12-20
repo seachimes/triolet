@@ -28,14 +28,14 @@ Prebuilt `.vst3` bundles for Windows, macOS, and Linux are attached to
 
 ## Building
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.1.
 
 ```sh
 zig build              # native shared library (debug)
 zig build test         # unit tests
 zig build integration  # dlopen harness driving the full VST 3 ABI
-zig build benchmark    # ReleaseFast worst-case realtime DSP throughput
-zig build package      # ReleaseFast .vst3 bundles for all targets
+zig build benchmark    # worst-case realtime DSP throughput (built with optimize=fast)
+zig build package      # .vst3 bundles for all targets (built with optimize=fast)
 ```
 
 `zig build package` stages bundles under `zig-out/vst3/`:

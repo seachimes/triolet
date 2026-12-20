@@ -636,10 +636,10 @@ pub const Component = struct {
             params.id_bypass => writeStr128(string, if (value >= 0.5) "On" else "Off"),
             params.id_depth => {
                 var buf: [16]u8 = undefined;
-                // host may pass NaN/out-of-range; @intFromFloat would be UB
+                // host may pass NaN/out-of-range; an integer @round would be UB
                 const clamped = std.math.clamp(value, 0.0, 1.0);
-                const pct: i64 = @intFromFloat(@round(clamped * 100.0));
-                const s = std.fmt.bufPrint(&buf, "{d}", .{pct}) catch return t.kInternalError;
+                const pct: i64 = @round(clamped * 100.0);
+                const s = std.mem.print(&buf, "{d}", .{pct}) catch return t.kInternalError;
                 writeStr128(string, s);
             },
             params.id_rate => writeStr128(string, switch (params.rateIndexFromNormalized(value)) {
@@ -650,15 +650,15 @@ pub const Component = struct {
             }),
             params.id_smooth => {
                 var buf: [16]u8 = undefined;
-                const ms: i64 = @intFromFloat(@round(params.fadeSecondsFromNormalized(value) * 1000.0));
-                const s = std.fmt.bufPrint(&buf, "{d}", .{ms}) catch return t.kInternalError;
+                const ms: i64 = @round(params.fadeSecondsFromNormalized(value) * 1000.0);
+                const s = std.mem.print(&buf, "{d}", .{ms}) catch return t.kInternalError;
                 writeStr128(string, s);
             },
             params.id_style => writeStr128(string, if (value >= 0.5) "Slow" else "Repeat"),
             params.id_pitch => {
                 var buf: [16]u8 = undefined;
                 const semitones = params.pitchSemitonesFromNormalized(value);
-                const s = std.fmt.bufPrint(&buf, "{d:.1}", .{semitones}) catch return t.kInternalError;
+                const s = std.mem.print(&buf, "{d:.1}", .{semitones}) catch return t.kInternalError;
                 writeStr128(string, s);
             },
             else => return t.kInvalidArgument,

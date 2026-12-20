@@ -55,7 +55,7 @@ pub const StereoRing = struct {
 
     fn linear(self: *const StereoRing, samples: []const f32, fallback: f32, requested_delay: f64) f32 {
         const delay = std.math.clamp(requested_delay, 0.0, @as(f64, @floatFromInt(self.capacity() - 1)));
-        const base: usize = @intFromFloat(@floor(delay));
+        const base: usize = @floor(delay);
         const fraction: f32 = @floatCast(delay - @as(f64, @floatFromInt(base)));
         const oldest_required = if (fraction > 0) base + 1 else base;
         if (oldest_required > self.valid_samples or oldest_required >= self.capacity()) return fallback;
@@ -76,7 +76,7 @@ pub const StereoRing = struct {
     fn cubic(self: *const StereoRing, samples: []const f32, fallback: f32, requested_delay: f64) f32 {
         if (requested_delay < 1.0) return self.linear(samples, fallback, requested_delay);
         const delay = @min(requested_delay, @as(f64, @floatFromInt(self.capacity() - 1)));
-        const base: usize = @intFromFloat(@floor(delay));
+        const base: usize = @floor(delay);
         if (base + 2 > self.valid_samples or base + 2 >= self.capacity()) {
             return self.linear(samples, fallback, delay);
         }
