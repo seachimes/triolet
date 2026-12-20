@@ -33,7 +33,7 @@ pub fn pitchNormalizedFromSemitones(v: f64) f64 {
 }
 
 pub fn rateIndexFromNormalized(v: f64) u2 {
-    const idx: i32 = @intFromFloat(@round(std.math.clamp(v, 0.0, 1.0) * 3.0));
+    const idx: i32 = @round(std.math.clamp(v, 0.0, 1.0) * 3.0);
     return @intCast(std.math.clamp(idx, 0, 3));
 }
 

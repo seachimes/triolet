@@ -11,7 +11,7 @@ fn runCase(alloc: std.mem.Allocator, io: std.Io, sample_rate: f64, slow: bool) !
     var input_r: [block_size]f32 = undefined;
     var output_l: [block_size]f32 = undefined;
     var output_r: [block_size]f32 = undefined;
-    const total_samples: usize = @intFromFloat(sample_rate * audio_seconds);
+    const total_samples: usize = @trunc(sample_rate * audio_seconds);
     var position: usize = 0;
     const started = std.Io.Clock.Timestamp.now(io, .awake);
     while (position < total_samples) : (position += block_size) {

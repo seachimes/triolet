@@ -43,7 +43,7 @@ pub const PitchShifter = struct {
     initialized: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, sample_rate: f64) !PitchShifter {
-        var grain_len = @max(4, @as(usize, @intFromFloat(@round(sample_rate * grain_seconds))));
+        var grain_len = @max(4, @as(usize, @round(sample_rate * grain_seconds)));
         if (grain_len % 2 != 0) grain_len += 1;
         const window = try alloc.alloc(f32, grain_len);
         for (window, 0..) |*weight, i| {
@@ -78,7 +78,7 @@ pub const PitchShifter = struct {
         );
         const fade_len = @max(
             requested_fade_len,
-            @as(usize, @intFromFloat(@round(self.sample_rate * minimum_smoothing_seconds))),
+            @as(usize, @round(self.sample_rate * minimum_smoothing_seconds)),
         );
         self.mix_step = 1.0 / @as(f32, @floatFromInt(fade_len));
         self.mix_target = if (@abs(clamped) > 1e-9) 1.0 else 0.0;
@@ -245,21 +245,21 @@ pub const PitchShifter = struct {
             return nominal_delay;
         }
 
-        const target_length = @max(8, @as(usize, @intFromFloat(@round(self.sample_rate * correlation_seconds))));
-        const reference_base: usize = @intFromFloat(@ceil(reference_delay));
+        const target_length = @max(8, @as(usize, @round(self.sample_rate * correlation_seconds)));
+        const reference_base: usize = @ceil(reference_delay);
         const length = @min(target_length, ring.valid_samples - reference_base);
         if (length < 8) return nominal_delay;
 
-        const stride = @max(1, @as(usize, @intFromFloat(@round(self.sample_rate / correlation_sample_rate))));
-        const radius = @as(usize, @intFromFloat(@round(self.sample_rate * search_radius_seconds)));
+        const stride = @max(1, @as(usize, @round(self.sample_rate / correlation_sample_rate)));
+        const radius = @as(usize, @round(self.sample_rate * search_radius_seconds));
         const max_candidate = ring.valid_samples - length;
         if (nominal_delay > @as(f64, @floatFromInt(max_candidate))) return nominal_delay;
-        const nominal: usize = @intFromFloat(@round(std.math.clamp(
+        const nominal: usize = @round(std.math.clamp(
             nominal_delay,
             0.0,
             @as(f64, @floatFromInt(max_candidate)),
-        )));
-        const minimum: usize = @intFromFloat(@ceil(@max(0.0, minimum_delay)));
+        ));
+        const minimum: usize = @ceil(@max(0.0, minimum_delay));
         const start = @max(nominal -| radius, @min(minimum, max_candidate));
         const end = @min(nominal +| radius, max_candidate);
 
