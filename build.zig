@@ -8,7 +8,7 @@ const Mods = struct {
     plugin: *std.Build.Module,
 };
 
-fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) Mods {
+fn makeModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) Mods {
     const pitch_config_mod = b.createModule(.{
         .root_source_file = b.path("src/pitch_config.zig"),
         .target = target,
@@ -78,15 +78,15 @@ pub fn build(b: *std.Build) void {
     });
     const harness = b.addExecutable(.{ .name = "harness", .root_module = harness_mod });
     const run_harness = b.addRunArtifact(harness);
-    run_harness.addArtifactArg(lib);
+    run_harness.addArtifactArg2(lib, .{});
     const integration = b.step("integration", "Run dlopen integration harness");
     integration.dependOn(&run_harness.step);
 
-    const benchmark_mods = makeModules(b, target, .ReleaseFast);
+    const benchmark_mods = makeModules(b, target, .fast);
     const benchmark_mod = b.createModule(.{
         .root_source_file = b.path("test/benchmark.zig"),
         .target = target,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
         .imports = &.{
             .{ .name = "dsp", .module = benchmark_mods.dsp },
         },
@@ -137,7 +137,7 @@ pub fn build(b: *std.Build) void {
     };
     for (pkg_targets) |pt| {
         const rt = b.resolveTargetQuery(pt.query);
-        const cross_mods = makeModules(b, rt, .ReleaseFast);
+        const cross_mods = makeModules(b, rt, .fast);
         const cross_lib = b.addLibrary(.{
             .name = "triolet",
             .linkage = .dynamic,
