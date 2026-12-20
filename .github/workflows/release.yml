@@ -27,10 +27,10 @@ jobs:
           grep -Fq "copyAscii(&info.version, \"$version\")" src/plugin.zig
       - name: Check formatting
         run: zig fmt --check build.zig src
-      - name: Unit tests (ReleaseFast)
-        run: zig build test -Doptimize=ReleaseFast
-      - name: ABI integration test (ReleaseFast)
-        run: zig build integration -Doptimize=ReleaseFast
+      - name: Unit tests (fast)
+        run: zig build test -Doptimize=fast
+      - name: ABI integration test (fast)
+        run: zig build integration -Doptimize=fast
       - name: Build release bundles
         run: zig build package
       - name: Checkout Steinberg VST 3 SDK

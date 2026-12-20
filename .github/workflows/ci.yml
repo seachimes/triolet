@@ -27,8 +27,8 @@ jobs:
         run: zig fmt --check build.zig src
       - name: Unit tests (Debug)
         run: zig build test
-      - name: Unit tests (ReleaseFast)
-        run: zig build test -Doptimize=ReleaseFast
+      - name: Unit tests (fast)
+        run: zig build test -Doptimize=fast
       - name: ABI integration test
         run: zig build integration
       - name: Build release bundles
